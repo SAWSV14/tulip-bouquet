@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tulip Bouquet</title>
+<meta name="claude:search" content="An animated 3D bouquet of pink tulips wrapped in kraft paper with a pink ribbon bow, drawn as a mosaic of small square pixels. It gathers from scattered pixels, then sways gently while petals drift down over a warm dark background with soft light rays. A generative art greeting, like a pixel art or ASCII art flower gift.">
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0605; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Pixel-mosaic 3D tulip bouquet: sampled surfaces, z-buffered into square tiles.
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const TAU = Math.PI * 2;
+const CAM_Z = 4.2;
+
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const U = (a, b) => a + (b - a) * rnd();
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+let W, H, CELL, GW, GH, K, D, P, N, img, buf, bg, zbuf, cbuf, petals, start;
+
+// Point cloud storage.
+let L;
+function add(x, y, z, n, c) { L.push(x, y, z, n[0], n[1], n[2], c[0], c[1], c[2]); }
+
+function tulip(head, axis, scale, hue) {
+  const up = norm(axis);
+  const right = norm(cross(up, [0, 0, 1]));
+  const fwd = cross(right, up);
+  const Hh = 0.34 * scale, R = 0.135 * scale;
+  const turn = U(0, TAU);
+  const base = mix([214, 78, 102], [226, 96, 128], hue);
+  const tip = mix([247, 178, 188], [250, 196, 206], hue);
+  for (let p = 0; p < 6; p++) {
+    const outer = p % 2 === 0;
+    const a0 = turn + TAU * p / 6;
+    const open = outer ? U(0.02, 0.07) : U(0, 0.02);
+    const rk = outer ? 1 : 0.9;
+    const ns = Math.ceil(Hh * 1.3 / D), nu = Math.ceil(R * 1.6 / D);
+    for (let i = 0; i <= ns; i++) {
+      const s = i / ns;
+      const outline = Math.pow(Math.sin(Math.PI * (0.15 + 0.62 * s)), 0.65) * Math.pow(Math.max(0, 1 - s ** 6), 0.55);
+      const hw = (Math.PI / 6) * 1.35 * outline;
+      for (let j = -nu; j <= nu; j++) {
+        const u = j / nu;
+        const phi = a0 + u * hw;
+        const r = (R * (0.52 + 0.55 * s - 0.3 * s * s + 0.16 * Math.sin(Math.PI * s)) + open * s * s * scale) * rk * (1 - 0.07 * u * u);
+        const lx = r * Math.cos(phi), ly = s * Hh, lz = r * Math.sin(phi);
+        const nx = Math.cos(phi), nz = Math.sin(phi);
+        let col = mix(base, tip, Math.pow(s, 1.3));
+        if (!outer) col = mix(col, [190, 60, 85], 0.25);
+        col = mix(col, [250, 205, 210], 0.25 * Math.abs(u) * s);
+        if (s < 0.1) col = mix([140, 160, 85], col, s / 0.1);
+        add(
+          head[0] + right[0] * lx + up[0] * ly + fwd[0] * lz,
+          head[1] + right[1] * lx + up[1] * ly + fwd[1] * lz,
+          head[2] + right[2] * lx + up[2] * ly + fwd[2] * lz,
+          [right[0] * nx + fwd[0] * nz, right[1] * nx + fwd[1] * nz, right[2] * nx + fwd[2] * nz],
+          col
+        );
+      }
+    }
+  }
+}
+
+// A thin cylinder from a to b.
+function tube(a, b, rad, col) {
+  const dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const len = Math.hypot(...dir);
+  const up = norm(dir);
+  const right = norm(cross(up, [0.3, 0, 1]));
+  const fwd = cross(right, up);
+  const nl = Math.ceil(len / D), nc = Math.max(5, Math.ceil(TAU * rad / D));
+  for (let i = 0; i <= nl; i++) {
+    const t = i / nl;
+    for (let k = 0; k < nc; k++) {
+      const ang = TAU * k / nc;
+      const n = [right[0] * Math.cos(ang) + fwd[0] * Math.sin(ang), right[1] * Math.cos(ang) + fwd[1] * Math.sin(ang), right[2] * Math.cos(ang) + fwd[2] * Math.sin(ang)];
+      add(a[0] + dir[0] * t + n[0] * rad, a[1] + dir[1] * t + n[1] * rad, a[2] + dir[2] * t + n[2] * rad, n, col);
+    }
+  }
+}
+
+function build() {
+  seed = 7;
+  L = [];
+  const knot = [0, -0.55, 0];
+
+  // Tulip heads on a loose dome.
+  const heads = [];
+  const ring = [[0, 1.02, 0.08], [-0.3, 0.98, 0.14], [0.3, 1.0, 0.12], [-0.14, 0.86, 0.36], [0.17, 0.86, 0.36],
+    [-0.52, 0.8, 0.06], [0.52, 0.82, 0.04], [-0.2, 1.12, -0.18], [0.2, 1.14, -0.16], [0, 0.74, 0.46],
+    [-0.42, 0.66, 0.32], [0.42, 0.68, 0.3], [0.02, 1.2, -0.04], [-0.44, 1.02, -0.12], [0.44, 1.04, -0.1],
+    [-0.64, 0.64, 0.12], [0.64, 0.66, 0.1], [0, 0.98, -0.3]];
+  for (const h of ring) {
+    const head = [h[0] + U(-0.03, 0.03), h[1] + U(-0.03, 0.03), h[2]];
+    heads.push(head);
+    const axis = [head[0] * 0.9, 1, head[2] * 0.6];
+    tulip(head, axis, U(1.15, 1.35), rnd());
+  }
+
+  // Stems and leaves.
+  for (const h of heads) {
+    const g = mix([70, 120, 55], [105, 150, 70], rnd());
+    tube([h[0] * 0.25, -0.35, h[2] * 0.2], h, 0.018, g);
+    tube([h[0] * 0.08, -1.0, h[2] * 0.08], [h[0] * 0.25, -0.35, h[2] * 0.2], 0.018, g);
+  }
+  for (let l = 0; l < 7; l++) {
+    const ang = U(0, TAU), reach = U(0.35, 0.6), hgt = U(0.6, 1.0);
+    const nl = Math.ceil(1.4 / D), nw = Math.ceil(0.08 / D);
+    for (let i = 0; i <= nl; i++) {
+      const t = i / nl;
+      const w = 0.045 * Math.sin(Math.PI * Math.min(1, t * 1.1));
+      const cx0 = Math.cos(ang) * reach * t, cz0 = Math.sin(ang) * reach * t * 0.7;
+      const cy = -0.3 + hgt * Math.sin(t * Math.PI * 0.55);
+      for (let j = -nw; j <= nw; j++) {
+        const u = j / nw * w;
+        add(cx0 - Math.sin(ang) * u, cy, cz0 + Math.cos(ang) * u, norm([Math.cos(ang), 0.5, Math.sin(ang)]), mix([62, 112, 52], [95, 145, 70], t));
+      }
+    }
+  }
+
+  // Baby's breath specks.
+  for (let b = 0; b < 160; b++) {
+    const a = U(0, TAU), rr = U(0.15, 0.62);
+    const p = [Math.cos(a) * rr, U(0.55, 1.2), Math.sin(a) * rr * 0.8];
+    for (let k = 0; k < 3; k++) add(p[0] + U(-0.01, 0.01), p[1] + U(-0.01, 0.01), p[2] + U(-0.01, 0.01), norm([p[0], 1, p[2]]), [238, 236, 222]);
+  }
+
+  // Kraft paper cone, open at the front.
+  const kraft = [196, 165, 124];
+  const ny = Math.ceil(1.45 / D);
+  for (let i = 0; i <= ny; i++) {
+    const y = -0.55 + 1.45 * i / ny;
+    const r = 0.15 + (y + 0.55) / 1.45 * 0.62;
+    const nt = Math.ceil(TAU * r / D);
+    for (let k = 0; k < nt; k++) {
+      const th = TAU * k / nt;
+      const front = Math.abs(Math.atan2(Math.sin(th - Math.PI / 2), Math.cos(th - Math.PI / 2)));
+      const openHalf = y < 0 ? 0 : Math.min(1.25, y * 1.7);
+      if (front < openHalf) continue;
+      const top = 0.7 + 0.1 * Math.sin(th * 3 + 0.6);
+      if (y > top) continue;
+      const rr = r * (1 + 0.035 * Math.sin(th * 9));
+      const shade = 0.86 + 0.14 * Math.sin(th * 9);
+      add(rr * Math.cos(th), y, rr * Math.sin(th), [Math.cos(th), -0.35, Math.sin(th)], kraft.map(v => v * shade));
+    }
+  }
+  // Outer wrap flaps on the sides.
+  for (let i = 0; i <= ny; i++) {
+    const y = -0.55 + 1.1 * i / ny;
+    const r = (0.17 + (y + 0.55) / 1.45 * 0.62) * 1.06;
+    const nt = Math.ceil(TAU * r / D);
+    for (let k = 0; k < nt; k++) {
+      const th = TAU * k / nt;
+      const front = Math.abs(Math.atan2(Math.sin(th - Math.PI / 2), Math.cos(th - Math.PI / 2)));
+      if (front < 0.55 + Math.max(0, y) * 0.6 || front > 2.3) continue;
+      const shade = 0.9 + 0.1 * Math.sin(th * 7 + y * 4);
+      add(r * Math.cos(th), y, r * Math.sin(th), [Math.cos(th), -0.3, Math.sin(th)], [208, 180, 138].map(v => v * shade));
+    }
+  }
+  // Wrapped bulb under the ribbon.
+  const nb = Math.ceil(0.72 / D);
+  for (let i = 0; i <= nb; i++) {
+    const t = i / nb, y = -1.27 + 0.72 * t;
+    const r = t < 0.45 ? 0.3 * Math.sqrt(Math.max(0, 1 - ((0.45 - t) / 0.45) ** 2)) : 0.3 - (t - 0.45) / 0.55 * 0.15;
+    const nt = Math.max(6, Math.ceil(TAU * r / D));
+    for (let k = 0; k < nt; k++) {
+      const th = TAU * k / nt;
+      const rr = r * (1 + 0.05 * Math.sin(th * 11 + t * 3));
+      const shade = 0.85 + 0.15 * Math.sin(th * 11 + t * 3);
+      add(rr * Math.cos(th), y, rr * Math.sin(th), norm([Math.cos(th), t < 0.45 ? -(0.45 - t) * 2 : 0.3, Math.sin(th)]), [200, 168, 126].map(v => v * shade));
+    }
+  }
+
+  // Ribbon band, bow loops, knot and tails.
+  const pink = [240, 158, 170];
+  for (let k = 0; k < Math.ceil(TAU * 0.17 / D); k++) {
+    const th = TAU * k / Math.ceil(TAU * 0.17 / D);
+    for (let j = -2; j <= 2; j++) add(0.17 * Math.cos(th), knot[1] + j * D, 0.17 * Math.sin(th), [Math.cos(th), 0, Math.sin(th)], pink);
+  }
+  for (const side of [-1, 1]) {
+    const nl = Math.ceil(TAU * 0.15 / D);
+    for (let k = 0; k <= nl; k++) {
+      const t = TAU * k / nl;
+      for (let q = 0.45; q <= 1.0001; q += 0.11) {
+        const cx0 = side * (0.16 + 0.16 * Math.cos(t) * q), cy = -0.48 + 0.1 * Math.sin(t) * q;
+        add(cx0, cy, 0.2 + 0.03 * Math.sin(t) * q, norm([side * Math.cos(t), Math.sin(t), 0.6]), pink.map(v => v * (0.78 + 0.22 * q * (0.5 + 0.5 * Math.cos(t)))));
+      }
+    }
+    const nt = Math.ceil(0.5 / D);
+    for (let k = 0; k <= nt; k++) {
+      const t = k / nt;
+      const x = side * (0.03 + 0.2 * t), y = -0.56 - 0.48 * t, z = 0.2 + 0.03 * Math.sin(t * 6);
+      for (let j = -4; j <= 4; j++) add(x + j * D * 0.7, y, z, [0, 0.2, 1], pink.map(v => v * (0.82 + 0.18 * Math.sin(t * 6 + side))));
+    }
+  }
+  for (let k = 0; k < 40; k++) {
+    const a = U(0, TAU), b = U(-1, 1);
+    const n = [Math.sqrt(1 - b * b) * Math.cos(a), b, Math.sqrt(1 - b * b) * Math.sin(a)];
+    add(n[0] * 0.055, -0.5 + n[1] * 0.045, 0.21 + n[2] * 0.035, n, [226, 132, 146]);
+  }
+
+  N = L.length / 9;
+  P = new Float32Array(L);
+  L = null;
+
+  // Intro: start scattered, bottom settles first.
+  P.start = new Float32Array(N * 3);
+  P.delay = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = U(0, TAU), r = U(1.2, 3.2);
+    P.start[i * 3] = Math.cos(a) * r;
+    P.start[i * 3 + 1] = U(-2.5, 2.5);
+    P.start[i * 3 + 2] = Math.sin(a) * r;
+    P.delay[i] = clamp((P[i * 9 + 1] + 1.3) / 2.6, 0, 1) * 1.8 + U(0, 0.4);
+  }
+
+  petals = [];
+  for (let k = 0; k < 130; k++) petals.push(newPetal(true));
+}
+
+function newPetal(anywhere) {
+  return { x: U(-1.4, 1.4), y: anywhere ? U(-1.6, 1.8) : U(1.6, 2.0), z: U(-0.9, 0.9), v: U(0.08, 0.2), ph: U(0, TAU), sz: rnd() < 0.55 ? 2 : 1,
+    c: mix([222, 96, 118], [246, 172, 184], rnd()) };
+}
+
+function resize() {
+  W = cv.width = innerWidth;
+  H = cv.height = innerHeight;
+  CELL = Math.max(3, Math.round(Math.min(W, H) / 150));
+  GW = Math.ceil(W / CELL);
+  GH = Math.ceil(H / CELL);
+  K = Math.min(0.86 * H * CAM_Z / 2.95, 0.92 * W * CAM_Z / 2.25);
+  D = 0.95 / ((K / CAM_Z) / CELL);
+  img = ctx.createImageData(W, H);
+  buf = new Uint32Array(img.data.buffer);
+  zbuf = new Float32Array(GW * GH);
+  cbuf = new Uint32Array(GW * GH);
+
+  // Warm dark backdrop with soft light rays.
+  const o = document.createElement('canvas');
+  o.width = W; o.height = H;
+  const g = o.getContext('2d');
+  const rg = g.createRadialGradient(W / 2, H * 0.4, 0, W / 2, H * 0.4, Math.max(W, H) * 0.7);
+  rg.addColorStop(0, '#4a2a1c');
+  rg.addColorStop(0.45, '#22130d');
+  rg.addColorStop(1, '#080404');
+  g.fillStyle = rg;
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'lighter';
+  for (let r = 0; r < 5; r++) {
+    const x0 = W * (0.15 + r * 0.06);
+    const lg = g.createLinearGradient(x0, 0, W / 2, H * 0.6);
+    lg.addColorStop(0, 'rgba(255,190,130,0.11)');
+    lg.addColorStop(1, 'rgba(255,190,130,0)');
+    g.fillStyle = lg;
+    g.beginPath();
+    g.moveTo(x0 - W * 0.02, 0);
+    g.lineTo(x0 + W * 0.03, 0);
+    g.lineTo(W * 0.62, H * 0.75);
+    g.lineTo(W * 0.5, H * 0.78);
+    g.fill();
+  }
+  bg = new Uint32Array(g.getImageData(0, 0, W, H).data.buffer.slice(0));
+  seed = 7;
+  build();
+  start = performance.now();
+}
+
+const LIGHT = norm([-0.5, 0.65, 0.75]);
+const pack = (r, g, b) => (255 << 24) | (clamp(b | 0, 0, 255) << 16) | (clamp(g | 0, 0, 255) << 8) | clamp(r | 0, 0, 255);
+
+function plot(x, y, z, col) {
+  const f = K / (CAM_Z - z);
+  const gx = ((W / 2 + x * f) / CELL) | 0;
+  const gy = ((H * 0.5 - (y - 0.0) * f) / CELL) | 0;
+  if (gx < 0 || gy < 0 || gx >= GW || gy >= GH) return;
+  const idx = gy * GW + gx;
+  if (z > zbuf[idx]) { zbuf[idx] = z; cbuf[idx] = col; }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const t = (now - start) / 1000;
+  const ang = 0.55 * Math.sin(t * 0.35);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const tilt = 0.12, ct = Math.cos(tilt), st = Math.sin(tilt);
+
+  zbuf.fill(-1e9);
+  for (let i = 0; i < N; i++) {
+    const o = i * 9;
+    let x = P[o], y = P[o + 1], z = P[o + 2];
+    const e = clamp((t - P.delay[i]) / 1.4, 0, 1);
+    if (e < 1) {
+      const k = 1 - Math.pow(1 - e, 3);
+      x = P.start[i * 3] + (x - P.start[i * 3]) * k;
+      y = P.start[i * 3 + 1] + (y - P.start[i * 3 + 1]) * k;
+      z = P.start[i * 3 + 2] + (z - P.start[i * 3 + 2]) * k;
+      if (e === 0) continue;
+    }
+    // Rotate around Y, then tilt toward the camera.
+    let rx = x * ca + z * sa, rz = -x * sa + z * ca;
+    let ry = y * ct - rz * st; rz = y * st + rz * ct;
+    const nx0 = P[o + 3], ny0 = P[o + 4], nz0 = P[o + 5];
+    let nx = nx0 * ca + nz0 * sa, nz = -nx0 * sa + nz0 * ca;
+    let ny = ny0 * ct - nz * st; nz = ny0 * st + nz * ct;
+    const dot = Math.abs(nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]) / (Math.hypot(nx, ny, nz) || 1);
+    let lum = 0.3 + 0.75 * dot;
+    lum *= 0.82 + 0.18 * clamp((ry + 1.3) / 2.5, 0, 1);
+    lum = Math.round(lum * 10) / 10;
+    plot(rx, ry, rz, pack(P[o + 6] * lum, P[o + 7] * lum, P[o + 8] * lum));
+  }
+
+  // Falling petals.
+  for (const p of petals) {
+    p.y -= p.v * dt;
+    p.ph += dt * 1.6;
+    if (p.y < -1.7) Object.assign(p, newPetal(false));
+    const x = p.x + 0.08 * Math.sin(p.ph), z = p.z;
+    const lum = 0.75 + 0.25 * Math.sin(p.ph * 1.3);
+    const c = pack(p.c[0] * lum, p.c[1] * lum, p.c[2] * lum);
+    plot(x, p.y, z, c);
+    if (p.sz > 1) { const s1 = D * 1.05; plot(x + s1, p.y, z, c); plot(x, p.y - s1, z, c); plot(x + s1, p.y - s1, z, c); }
+  }
+
+  // Draw tiles with a 1px gap and a lit top edge.
+  buf.set(bg);
+  const inner = CELL - 1;
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const idx = gy * GW + gx;
+      if (zbuf[idx] === -1e9) continue;
+      const c = cbuf[idx];
+      const hi = (255 << 24) | (Math.min(255, ((c >> 16) & 255) + 22) << 16) | (Math.min(255, ((c >> 8) & 255) + 22) << 8) | Math.min(255, (c & 255) + 22);
+      const px = gx * CELL, py = gy * CELL;
+      for (let yy = 0; yy < inner && py + yy < H; yy++) {
+        const row = (py + yy) * W + px;
+        for (let xx = 0; xx < inner && px + xx < W; xx++) buf[row + xx] = yy === 0 ? hi : c;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  requestAnimationFrame(frame);
+}
+
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
